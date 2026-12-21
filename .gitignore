@@ -1,0 +1,25 @@
+# Android / Gradle
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Bundled runtime generated in CI
+/app/src/main/jniLibs/arm64-v8a/*.so
+/app/src/main/assets/qemu-share/
+/app/src/main/assets/qemu-meta.json
+
+# Temp files
+*.tmp
+*.log
+__pycache__/
