@@ -1,0 +1,131 @@
+name: Unpack ZIP to Repository
+
+on:
+  push:
+    branches: [ main, master ]
+    paths:
+      - '*.zip'
+  workflow_dispatch:
+    inputs:
+      zip_file:
+        description: "Optional zip filename in repo root (blank = first *.zip found)"
+        required: false
+        default: ""
+      remove_zip:
+        description: "Delete the .zip file after unpacking"
+        required: false
+        default: true
+        type: boolean
+      trigger_build:
+        description: "Trigger Build HFLinDroid APK workflow after push"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: unpack-zip-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref_name }}
+
+      - name: Install unzip and rsync
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unzip rsync
+
+      - name: Find and unpack ZIP into repository root
+        id: unpack
+        shell: bash
+        run: |
+          set -euo pipefail
+          REQ_ZIP="${{ inputs.zip_file }}"
+          if [[ -n "$REQ_ZIP" ]]; then
+            ZIP_PATH="$REQ_ZIP"
+          else
+            ZIP_PATH=$(find . -maxdepth 1 -type f -name '*.zip' | sort | head -n 1 | sed 's|^\./||')
+          fi
+
+          if [[ -z "$ZIP_PATH" || ! -f "$ZIP_PATH" ]]; then
+            echo "No .zip file found in repository root."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "Unpacking: $ZIP_PATH"
+          TMP_DIR=$(mktemp -d)
+          trap 'rm -rf "$TMP_DIR"' EXIT
+
+          unzip -q -o "$ZIP_PATH" -d "$TMP_DIR"
+
+          # If the archive wraps everything in a single top-level directory, unwrap it
+          mapfile -t ENTRIES < <(find "$TMP_DIR" -mindepth 1 -maxdepth 1 ! -name '__MACOSX')
+          SRC_DIR="$TMP_DIR"
+          if [[ ${#ENTRIES[@]} -eq 1 && -d "${ENTRIES[0]}" ]]; then
+            SRC_DIR="${ENTRIES[0]}"
+            echo "Detected single root folder inside ZIP: $(basename "$SRC_DIR")"
+          fi
+
+          # Copy files into repo root without overwriting .git or .github/workflows
+          # (GITHUB_TOKEN cannot push edits to .github/workflows/ files)
+          rsync -a \
+            --exclude='.git/' \
+            --exclude='.github/workflows/' \
+            --exclude='__MACOSX/' \
+            "$SRC_DIR/" ./
+
+          # Ensure gradlew/scripts stay executable if present
+          find scripts -type f -name '*.py' -exec chmod +x {} + 2>/dev/null || true
+          find . -maxdepth 1 -name 'gradlew' -exec chmod +x {} + 2>/dev/null || true
+
+          REMOVE_ZIP="${{ inputs.remove_zip }}"
+          if [[ "${{ github.event_name }}" == "push" || "$REMOVE_ZIP" == "true" ]]; then
+            rm -f "$ZIP_PATH"
+            echo "Removed source archive: $ZIP_PATH"
+          fi
+
+          echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "zip_name=$ZIP_PATH" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push unpacked files
+        if: steps.unpack.outputs.found == 'true'
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git commit -m "chore: unpack ${{ steps.unpack.outputs.zip_name }} into repository [skip ci]"
+          git push origin "HEAD:${{ github.ref_name }}"
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+          echo "--- Repository root ---"
+          ls -la
+
+      - name: Trigger APK build workflow
+        if: steps.commit.outputs.pushed == 'true' && (github.event_name == 'push' || inputs.trigger_build == true)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if [[ -f ".github/workflows/build-apk.yml" ]]; then
+            gh workflow run build-apk.yml --ref "${{ github.ref_name }}" || echo "Warning: could not auto-trigger build-apk.yml (run it manually from Actions tab)."
+          fi
