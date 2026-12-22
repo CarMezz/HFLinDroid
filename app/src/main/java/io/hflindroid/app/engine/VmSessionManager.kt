@@ -165,8 +165,15 @@ class VmSessionManager(
                 }
             } else null
 
+            val hwProfile = performanceTuner.detectHardware()
+            val tunedVm = if (settings.performanceMode) {
+                vm.copy(
+                    tcgTbSizeMb = maxOf(vm.tcgTbSizeMb, hwProfile.recommendedTbSizeMb),
+                    cpuCores = vm.cpuCores.coerceAtMost(maxOf(2, hwProfile.recommendedCores))
+                )
+            } else vm
             val rawCmd = QemuCommandBuilder.buildCommand(
-                vm = vm,
+                vm = tunedVm,
                 runtime = runtime,
                 settings = settings,
                 vmDataDir = vmDataDir,
@@ -176,12 +183,16 @@ class VmSessionManager(
             )
             val (cmd, affinityInfo) = performanceTuner.wrapCommandWithTaskset(
                 rawCmd,
-                enabled = settings.performanceMode && settings.pinToBigCores
+                enabled = settings.performanceMode && settings.pinToBigCores,
+                requestedCores = tunedVm.cpuCores
             )
             if (settings.performanceMode) {
                 performanceTuner.acquireWakeLock()
-                val hw = performanceTuner.detectHardware()
-                appendLog("[boost] Performance mode ON (RAM ${hw.totalRamMb}MB, safe VM <= ${hw.safeVmRamMb}MB, big cores: ${hw.bigCoreIndices.joinToString(",")})")
+                val availMb = performanceTuner.availableRamMb()
+                appendLog("[boost] Performance mode ON (RAM ${hwProfile.totalRamMb}MB, free ~${availMb}MB, safe <= ${hwProfile.safeVmRamMb}MB, cores=${tunedVm.cpuCores}, tb=${tunedVm.tcgTbSizeMb}MB)")
+                if (tunedVm.ramMb > availMb) {
+                    appendLog("[boost] Warning: VM RAM (${tunedVm.ramMb}MB) > free host RAM (${availMb}MB) — zRAM swapping will slow it down! Lower VM RAM or close background apps.")
+                }
                 if (affinityInfo != null) {
                     appendLog("[boost] Pinned QEMU with taskset $affinityInfo")
                 }

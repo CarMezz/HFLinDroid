@@ -43,6 +43,33 @@ class RfbClient(
     private var cursorHotX = 0
     private var cursorHotY = 0
     private val zlibInflater = Inflater()
+    private var dirtyL = Int.MAX_VALUE
+    private var dirtyT = Int.MAX_VALUE
+    private var dirtyR = -1
+    private var dirtyB = -1
+
+    private fun markDirty(x: Int, y: Int, w: Int, h: Int) {
+        if (x < dirtyL) dirtyL = x
+        if (y < dirtyT) dirtyT = y
+        if (x + w > dirtyR) dirtyR = x + w
+        if (y + h > dirtyB) dirtyB = y + h
+    }
+
+    private fun flushDirty() {
+        synchronized(frameLock) {
+            val bmp = bitmap
+            if (bmp != null && dirtyR > dirtyL && dirtyB > dirtyT && fbWidth > 0) {
+                val l = dirtyL.coerceIn(0, fbWidth)
+                val tp = dirtyT.coerceIn(0, fbHeight)
+                val r = dirtyR.coerceIn(0, fbWidth)
+                val b = dirtyB.coerceIn(0, fbHeight)
+                if (r > l && b > tp) {
+                    bmp.setPixels(pixels, tp * fbWidth + l, fbWidth, l, tp, r - l, b - tp)
+                }
+            }
+            dirtyL = Int.MAX_VALUE; dirtyT = Int.MAX_VALUE; dirtyR = -1; dirtyB = -1
+        }
+    }
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -69,7 +96,13 @@ class RfbClient(
         }
     }
 
-    fun connect(host: String, port: Int, password: String = "", timeoutMs: Int = 4000): Result<Unit> {
+    fun connect(
+        host: String,
+        port: Int,
+        password: String = "",
+        timeoutMs: Int = 4000,
+        isLocal: Boolean = (host == "127.0.0.1" || host == "localhost")
+    ): Result<Unit> {
         disconnect()
         return runCatching {
             val s = Socket()
@@ -162,14 +195,25 @@ class RfbClient(
             dos.writeByte(0); dos.writeByte(0); dos.writeByte(0) // padding
 
             // 6. SetEncodings
-            val encodings = intArrayOf(
-                1,    // CopyRect
-                6,    // Zlib
-                5,    // Hextile
-                0,    // Raw
-                -223, // DesktopSize
-                -239  // RichCursor
-            )
+            // On localhost (127.0.0.1), skip Zlib because compressing/decompressing wastes CPU
+            val encodings = if (isLocal) {
+                intArrayOf(
+                    1,    // CopyRect
+                    5,    // Hextile
+                    0,    // Raw
+                    -223, // DesktopSize
+                    -239  // RichCursor
+                )
+            } else {
+                intArrayOf(
+                    1,    // CopyRect
+                    6,    // Zlib
+                    5,    // Hextile
+                    0,    // Raw
+                    -223, // DesktopSize
+                    -239  // RichCursor
+                )
+            }
             dos.writeByte(2) // msg type SetEncodings
             dos.writeByte(0) // pad
             dos.writeShort(encodings.size)
@@ -178,6 +222,7 @@ class RfbClient(
             }
             dos.flush()
 
+            s.soTimeout = 0 // static screen = no updates for a long time; that's not an error
             socket = s
             input = dis
             output = dos
@@ -193,6 +238,7 @@ class RfbClient(
 
     private fun startReadLoop(dis: DataInputStream) {
         readThread = Thread({
+            runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY) }
             var framesInWindow = 0
             var windowStart = System.currentTimeMillis()
             var lastUpdateReq = 0L
@@ -295,6 +341,7 @@ class RfbClient(
                 }
             }
         }
+        flushDirty()
         return anyPixels
     }
 
@@ -350,7 +397,7 @@ class RfbClient(
             for (row in 0 until h) {
                 System.arraycopy(temp, row * w, pixels, (dstY + row) * fbWidth + dstX, w)
             }
-            bmp.setPixels(pixels, dstY * fbWidth + dstX, fbWidth, dstX, dstY, w, h)
+            markDirty(dstX, dstY, w, h)
         }
     }
 
@@ -389,11 +436,11 @@ class RfbClient(
                                 val sh = (wh and 0x0F) + 1
                                 fillRectLocked(sx, sy, sw, sh, col)
                             }
-                            bitmap?.setPixels(pixels, ty * fbWidth + tx, fbWidth, tx, ty, tw, th)
+                            markDirty(tx, ty, tw, th)
                         }
                     } else {
                         synchronized(frameLock) {
-                            bitmap?.setPixels(pixels, ty * fbWidth + tx, fbWidth, tx, ty, tw, th)
+                            markDirty(tx, ty, tw, th)
                         }
                     }
                 }
@@ -460,7 +507,7 @@ class RfbClient(
                     idx += 4
                 }
             }
-            bmp.setPixels(pixels, y * fbWidth + x, fbWidth, x, y, clampedW, clampedH)
+            markDirty(x, y, clampedW, clampedH)
         }
     }
 

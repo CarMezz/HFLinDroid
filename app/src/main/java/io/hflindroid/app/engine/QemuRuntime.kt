@@ -157,6 +157,8 @@ class QemuRuntime(private val context: Context) {
                 "create",
                 "-f",
                 "qcow2",
+                "-o",
+                "preallocation=metadata,lazy_refcounts=on",
                 targetFile.absolutePath,
                 "${sizeGb.coerceIn(1, 512)}G"
             )

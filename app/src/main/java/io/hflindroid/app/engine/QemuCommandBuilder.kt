@@ -27,6 +27,8 @@ object QemuCommandBuilder {
             ?: vm.arch.binaryKey
         val shareDir = runtime.resolveShareDir(settings)
         val args = mutableListOf(bin)
+        val cacheMode = if (settings.performanceMode) "unsafe" else vm.diskCache.qemuCache
+        val aioMode = if (settings.performanceMode) ",aio=threads" else ""
 
         args += listOf("-name", vm.name.ifBlank { "HFLinDroid" })
         if (shareDir.exists()) {
@@ -47,7 +49,11 @@ object QemuCommandBuilder {
             } else {
                 vm.cpuModel.ifBlank { if (vm.arch == VmArch.AARCH64) "cortex-a76" else "max" }
             }
-            args += listOf("-cpu", safeCpu)
+            val tcgCpu = if (
+                settings.performanceMode && vm.arch == VmArch.X86_64 &&
+                safeCpu == "max" && vm.presetId != "steamos"
+            ) "qemu64,+ssse3,+sse4.1,+sse4.2,+popcnt,+cx16" else safeCpu
+            args += listOf("-cpu", tcgCpu)
         }
 
         val cores = vm.cpuCores.coerceIn(1, 16)
@@ -101,21 +107,21 @@ object QemuCommandBuilder {
                 DiskInterface.NVME -> {
                     args += listOf(
                         "-drive",
-                        "file=${vm.diskPath},if=none,id=nvme0,format=$fmt,cache=${vm.diskCache.qemuCache}$discard"
+                        "file=${vm.diskPath},if=none,id=nvme0,format=$fmt,cache=$cacheMode$aioMode$discard"
                     )
                     args += listOf("-device", "nvme,serial=HFLINDROID0,drive=nvme0")
                 }
                 DiskInterface.SATA, DiskInterface.IDE -> {
                     args += listOf(
                         "-drive",
-                        "file=${vm.diskPath},if=none,id=hd0,format=$fmt,cache=${vm.diskCache.qemuCache}$discard"
+                        "file=${vm.diskPath},if=none,id=hd0,format=$fmt,cache=$cacheMode$aioMode$discard"
                     )
                     args += listOf("-device", "ide-hd,drive=hd0")
                 }
                 else -> {
                     args += listOf(
                         "-drive",
-                        "file=${vm.diskPath},if=${vm.diskInterface.qemuIf},media=disk,format=$fmt,cache=${vm.diskCache.qemuCache}$discard"
+                        "file=${vm.diskPath},if=${vm.diskInterface.qemuIf},media=disk,format=$fmt,cache=$cacheMode$aioMode$discard"
                     )
                 }
             }
@@ -126,7 +132,7 @@ object QemuCommandBuilder {
             val fmt = guessDiskFormat(vm.secondaryDiskPath)
             args += listOf(
                 "-drive",
-                "file=${vm.secondaryDiskPath},if=virtio,media=disk,format=$fmt,cache=${vm.diskCache.qemuCache}"
+                "file=${vm.secondaryDiskPath},if=virtio,media=disk,format=$fmt,cache=$cacheMode"
             )
         }
 

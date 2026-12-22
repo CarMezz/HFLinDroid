@@ -35,15 +35,15 @@ class PerformanceTuner(private val context: Context) {
             idx to khz
         }
         val maxKhz = freqs.maxOfOrNull { it.second } ?: 0L
-        val bigCores = if (maxKhz > 0L && freqs.any { it.second > 0L && it.second < maxKhz }) {
-            // Select performance & prime cores (>= 78% of peak frequency)
+        val minKhz = freqs.filter { it.second > 0L }.minOfOrNull { it.second } ?: 0L
+        // Only treat cores as separate "big" cluster when clock gap is meaningful (>= 20%)
+        val bigCores = if (maxKhz > 0L && minKhz > 0L && maxKhz >= (minKhz * 1.20).toLong()) {
             val threshold = (maxKhz * 0.78).toLong()
             val selected = freqs.filter { it.second >= threshold }.map { it.first }
             if (selected.isNotEmpty()) selected else (0 until totalCores).toList()
         } else {
-            // Symmetric / unreadable cpufreq: prefer upper half when >= 6 cores
-            if (totalCores >= 6) (totalCores / 2 until totalCores).toList()
-            else (0 until totalCores).toList()
+            // Near-symmetric clocks (e.g. 2x2.2GHz + 6x2.0GHz): let all cores work together
+            (0 until totalCores).toList()
         }
 
         var mask = 0L
@@ -63,7 +63,8 @@ class PerformanceTuner(private val context: Context) {
             else -> 1280
         }
         val safeVmRamMb = ((totalRamMb - headroom).coerceAtLeast(512) / 256) * 256
-        val recCores = bigCores.size.coerceIn(1, 6)
+        // Never cap recommended cores below 4 on 8-core phones with near-symmetric clocks
+        val recCores = if (bigCores.size >= 4) bigCores.size.coerceIn(4, 6) else (totalCores / 2).coerceIn(2, 4)
         val recTbSizeMb = when {
             totalRamMb >= 8000 -> 512
             totalRamMb >= 4000 -> 256
@@ -88,14 +89,26 @@ class PerformanceTuner(private val context: Context) {
         )
     }
 
-    fun wrapCommandWithTaskset(cmd: List<String>, enabled: Boolean): Pair<List<String>, String?> {
+    fun wrapCommandWithTaskset(cmd: List<String>, enabled: Boolean, requestedCores: Int = 4): Pair<List<String>, String?> {
         if (!enabled) return cmd to null
         val hw = detectHardware()
         val bin = hw.tasksetPath ?: return cmd to null
-        if (hw.bigCoreIndices.isEmpty() || hw.bigCoreIndices.size >= hw.totalCores || hw.bigCoreMaskHex.isBlank()) {
+        // Never pin a multi-core VM onto fewer CPU cores than it needs (prevents choking 2+6 SoCs)
+        if (hw.bigCoreIndices.isEmpty() ||
+            hw.bigCoreIndices.size < requestedCores ||
+            hw.bigCoreIndices.size >= hw.totalCores ||
+            hw.bigCoreMaskHex.isBlank()
+        ) {
             return cmd to null
         }
         return (listOf(bin, hw.bigCoreMaskHex) + cmd) to "0x${hw.bigCoreMaskHex} (cores ${hw.bigCoreIndices.joinToString(",")})"
+    }
+
+    fun availableRamMb(): Int {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val mi = ActivityManager.MemoryInfo()
+        am?.getMemoryInfo(mi)
+        return (mi.availMem / (1024L * 1024L)).toInt().coerceAtLeast(256)
     }
 
     fun acquireWakeLock() {
