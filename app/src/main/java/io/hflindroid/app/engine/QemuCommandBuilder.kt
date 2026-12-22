@@ -140,10 +140,10 @@ object QemuCommandBuilder {
         if (vm.isoPath.isNotBlank() && File(vm.isoPath).exists()) {
             if (vm.arch == VmArch.AARCH64) {
                 args += listOf("-device", "virtio-scsi-pci,id=scsi0")
-                args += listOf("-drive", "file=${vm.isoPath},id=cdrom0,if=none,media=cdrom,readonly=on")
+                args += listOf("-drive", "file=${vm.isoPath},id=cdrom0,if=none,media=cdrom,format=raw,readonly=on")
                 args += listOf("-device", "scsi-cd,bus=scsi0.0,drive=cdrom0")
             } else {
-                args += listOf("-drive", "file=${vm.isoPath},id=cdrom0,if=none,media=cdrom,readonly=on")
+                args += listOf("-drive", "file=${vm.isoPath},id=cdrom0,if=none,media=cdrom,format=raw,readonly=on")
                 args += listOf("-device", "ide-cd,drive=cdrom0")
             }
         }

@@ -55,6 +55,15 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) { /* optional */ }
 
+    private val legacyStoragePermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { (application as HFLinDroidApp).repository.refreshStorageState() }
+
+    override fun onResume() {
+        super.onResume()
+        (application as HFLinDroidApp).repository.refreshStorageState()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -65,6 +74,9 @@ class MainActivity : ComponentActivity() {
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            legacyStoragePermLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
         val app = application as HFLinDroidApp
         setContent {

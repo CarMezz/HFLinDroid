@@ -251,6 +251,21 @@ object Presets {
         }
     )
 
+    fun detectTemplate(fileName: String): DistroTemplate {
+        val lower = fileName.lowercase()
+        val id = when {
+            lower.contains("antix") -> "antix"
+            lower.contains("debian") -> "debian"
+            lower.contains("alpine") -> "alpine"
+            lower.contains("arch") -> "arch"
+            lower.contains("ubuntu") || lower.contains("mint") -> "ubuntu"
+            lower.contains("steam") || lower.contains("holo") || lower.contains("bazzite") -> "steamos"
+            lower.contains("arm64") || lower.contains("aarch64") -> "arm64_linux"
+            else -> "debian"
+        }
+        return distroTemplates.first { it.id == id }
+    }
+
     val builtInInputProfiles: List<InputProfile> = listOf(
         InputProfile(
             id = "fps_wasd",

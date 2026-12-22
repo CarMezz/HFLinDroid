@@ -71,6 +71,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -124,6 +125,14 @@ fun HomeScreen(
 
     val hasQemu = remember(settings.externalQemuBinaryDir) { runtime.hasBundledQemu(settings) }
     val hasKvm = remember { runtime.isKvmAvailable() }
+    val allFilesAccess by repository.allFilesAccess.collectAsState()
+
+    // Anything the user drops into the ISO folder shows up in the library automatically
+    androidx.compose.runtime.LaunchedEffect(allFilesAccess, settings.customStorageDir) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            repository.syncLibraryWithIsoFolder()
+        }
+    }
 
     // 0 = Recent, 1 = OS Library, 2 = Distros
     var activeTab by remember { mutableIntStateOf(if (vms.isNotEmpty()) 1 else 1) }
@@ -144,34 +153,7 @@ fun HomeScreen(
                 importProgress = if (total > 0) (copied.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
             }
             res.onSuccess { isoPath ->
-                val rawName = File(isoPath).nameWithoutExtension
-                val lower = rawName.lowercase()
-                val tpl = when {
-                    lower.contains("antix") -> Presets.distroTemplates.first { it.id == "antix" }
-                    lower.contains("debian") -> Presets.distroTemplates.first { it.id == "debian" }
-                    lower.contains("alpine") -> Presets.distroTemplates.first { it.id == "alpine" }
-                    lower.contains("arch") -> Presets.distroTemplates.first { it.id == "arch" }
-                    lower.contains("ubuntu") || lower.contains("mint") -> Presets.distroTemplates.first { it.id == "ubuntu" }
-                    lower.contains("steam") || lower.contains("holo") || lower.contains("bazzite") -> Presets.distroTemplates.first { it.id == "steamos" }
-                    lower.contains("arm64") || lower.contains("aarch64") -> Presets.distroTemplates.first { it.id == "arm64_linux" }
-                    else -> Presets.distroTemplates.first { it.id == "debian" }
-                }
-                val allocGb = tpl.recommendedDiskGb.coerceAtLeast(16)
-                var diskPath = ""
-                if (runtime.resolveQemuImg(settings) != null) {
-                    val safe = rawName.replace(Regex("[^A-Za-z0-9_\\-]"), "_").ifBlank { "os_disk" }
-                    val qcowFile = File(repository.diskDir, "${safe}_${System.currentTimeMillis() % 10000}.qcow2")
-                    runtime.createQcow2Disk(qcowFile, allocGb, settings).onSuccess {
-                        diskPath = qcowFile.absolutePath
-                    }
-                }
-                val newVm = tpl.configBuilder().copy(
-                    name = rawName.take(28),
-                    isoPath = isoPath,
-                    diskPath = diskPath,
-                    allocatedDiskGb = allocGb
-                )
-                repository.upsertVm(newVm)
+                val newVm = repository.addIsoToLibrary(isoPath)
                 activeTab = 1
                 Toast.makeText(
                     ctx,
@@ -343,6 +325,37 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(12.dp))
 
+                if (!allFilesAccess) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        color = p.warning.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, p.warning.copy(alpha = 0.6f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                if (isRu) "Дай доступ к файлам — тогда образы и диски будут лежать в обычной папке HFLinDroid во внутренней памяти, и ты сможешь кидать туда .iso сам."
+                                else "Allow file access so ISOs and disks live in a normal HFLinDroid folder you can open and drop .iso files into.",
+                                color = p.textPrimary,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { openAllFilesAccess(ctx) },
+                                colors = ButtonDefaults.buttonColors(containerColor = p.warning, contentColor = Color(0xFF1A1200)),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(if (isRu) "Разрешить" else "Allow", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+
                 // Content pane based on active tab
                 when (activeTab) {
                     0 -> OsLibraryContent(
@@ -488,7 +501,7 @@ fun HomeScreen(
                 onLaunchVm(updated)
             },
             onDelete = {
-                repository.deleteVm(target.id)
+                repository.deleteVmWithFiles(target)
                 memoryDialogVm = null
             },
             onOpenPro = { updated ->
@@ -861,6 +874,7 @@ private fun OsQuickMemoryDialog(
     val s = Strings.of(if (isRu) AppLanguage.RU else AppLanguage.EN)
     val profiles by repository.profiles.collectAsState()
     var draft by remember(vm.id) { mutableStateOf(vm) }
+    var confirmDelete by remember(vm.id) { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -929,10 +943,18 @@ private fun OsQuickMemoryDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TextButton(onClick = onDelete) {
+                    TextButton(onClick = {
+                        if (confirmDelete) onDelete() else confirmDelete = true
+                    }) {
                         Icon(Icons.Default.Delete, null, tint = p.danger, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(s.delete, color = p.danger, fontSize = 12.sp)
+                        Text(
+                            if (confirmDelete) {
+                                if (isRu) "Точно? Удалить ОС, диск и .iso" else "Sure? Delete OS, disk and .iso"
+                            } else s.delete,
+                            color = p.danger,
+                            fontSize = 12.sp
+                        )
                     }
                     OutlinedButton(onClick = { onOpenPro(draft) }) {
                         Text(s.proSettings, fontSize = 11.sp, color = p.primary)
@@ -988,37 +1010,45 @@ private fun SidebarMenuItem(
     }
 }
 
+private fun openAllFilesAccess(ctx: android.content.Context) {
+    runCatching {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            val i = android.content.Intent(
+                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                Uri.parse("package:${ctx.packageName}")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+        } else {
+            val i = android.content.Intent(
+                android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${ctx.packageName}")
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(i)
+        }
+    }.onFailure {
+        runCatching {
+            ctx.startActivity(
+                android.content.Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
+    }
+}
+
 @Composable
 private fun HfBrandEmblem(accent: Color, accent2: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val pad = w * 0.08f
-        drawRoundRect(
-            color = Color(0xFF0E1522),
-            topLeft = Offset(pad, pad),
-            size = Size(w - pad * 2, h - pad * 2),
-            cornerRadius = CornerRadius(w * 0.24f, w * 0.24f)
-        )
-        drawRoundRect(
-            color = accent,
-            topLeft = Offset(pad, pad),
-            size = Size(w - pad * 2, h - pad * 2),
-            cornerRadius = CornerRadius(w * 0.24f, w * 0.24f),
-            style = Stroke(width = w * 0.07f)
-        )
-        // Terminal chevron ">_"
-        val path = Path().apply {
-            moveTo(w * 0.28f, h * 0.34f)
-            lineTo(w * 0.46f, h * 0.50f)
-            lineTo(w * 0.28f, h * 0.66f)
-        }
-        drawPath(path, color = accent, style = Stroke(width = w * 0.09f))
-        drawLine(
-            color = accent2,
-            start = Offset(w * 0.52f, h * 0.64f),
-            end = Offset(w * 0.74f, h * 0.64f),
-            strokeWidth = w * 0.09f
+    androidx.compose.foundation.layout.Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(22))
+            .background(Color(0xFF2F6FD6)),
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.foundation.Image(
+            painter = androidx.compose.ui.res.painterResource(io.hflindroid.app.R.drawable.ic_launcher_foreground),
+            contentDescription = "HFLinDroid",
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer(scaleX = 1.55f, scaleY = 1.55f)
         )
     }
 }

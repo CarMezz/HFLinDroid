@@ -174,6 +174,28 @@ fun SettingsScreen(
 
         item {
             HfCard(modifier = Modifier.fillMaxWidth()) {
+                SectionHeader(if (isRu) "Хранилище ОС" else "OS Storage")
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    (if (isRu) "Сейчас: " else "Current: ") + repository.dataRoot.absolutePath + "\n" +
+                        (if (isRu) "ISO: ISO/   Диски: Disks/   Общая папка: Shared/" else "ISO: ISO/   Disks: Disks/   Shared: Shared/"),
+                    color = p.accent,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = settings.customStorageDir,
+                    onValueChange = { repository.saveSettings(settings.copy(customStorageDir = it)) },
+                    label = { Text(if (isRu) "Своя папка (пусто = /HFLinDroid во внутренней памяти)" else "Custom folder (empty = /HFLinDroid on internal storage)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        item {
+            HfCard(modifier = Modifier.fillMaxWidth()) {
                 SectionHeader(s.runtimePaths)
                 Spacer(Modifier.height(8.dp))
                 Text(

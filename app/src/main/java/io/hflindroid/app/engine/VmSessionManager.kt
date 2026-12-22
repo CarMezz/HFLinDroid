@@ -125,6 +125,34 @@ class VmSessionManager(
                 return@launch
             }
 
+            // --- Pre-flight: make sure the ISO is a complete, readable image ---
+            if (vm.isoPath.isNotBlank()) {
+                val problem = checkIso(File(vm.isoPath))
+                if (problem != null) {
+                    fail(problem)
+                    return@launch
+                }
+            }
+
+            // --- Auto-create the OS's own virtual disk on first boot ---
+            var vm = vm
+            if (vm.diskPath.isBlank() || !File(vm.diskPath).exists()) {
+                if (runtime.resolveQemuImg(settings) != null) {
+                    val safe = vm.name.replace(Regex("[^A-Za-z0-9_\\-]"), "_").ifBlank { "os" }
+                    val diskFile = File(repository.diskDir, "${safe}_${vm.id.take(6)}.qcow2")
+                    val gb = vm.allocatedDiskGb.coerceAtLeast(4)
+                    appendLog("[disk] Creating ${gb} GB virtual disk: ${diskFile.absolutePath}")
+                    runtime.createQcow2Disk(diskFile, gb, settings)
+                        .onSuccess {
+                            vm = vm.copy(diskPath = diskFile.absolutePath)
+                            repository.upsertVm(vm)
+                        }
+                        .onFailure { appendLog("[disk] Could not create disk: ${it.message}") }
+                } else {
+                    appendLog("[disk] qemu-img not available, booting without a hard disk")
+                }
+            }
+
             val vncPort = findFreePort(vm.vncDisplayPort.coerceIn(5900, 5990))
             val qmpPort = findFreePort(vm.qmpPort.coerceIn(4400, 4990))
             val vmDataDir = File(repository.rootDir, "vm_${vm.id}").apply { mkdirs() }
@@ -227,6 +255,25 @@ class VmSessionManager(
                 fail("Failed to start QEMU: ${t.message}")
             }
         }
+    }
+
+    private fun checkIso(iso: File): String? {
+        if (!iso.exists()) return "ISO file not found:\n${iso.absolutePath}\nRe-add the .iso to the library."
+        if (iso.length() < 1_000_000L) {
+            return "The ISO is only ${iso.length()} bytes — it was not copied completely.\n" +
+                "Delete this OS and add the .iso again."
+        }
+        return runCatching {
+            java.io.RandomAccessFile(iso, "r").use { raf ->
+                raf.seek(0x8001)
+                val sig = ByteArray(5)
+                raf.readFully(sig)
+                if (String(sig, Charsets.US_ASCII) != "CD001") {
+                    appendLog("[iso] Warning: no ISO9660 signature found, image may be damaged or not an ISO")
+                }
+            }
+            null
+        }.getOrElse { "Cannot read the ISO (${it.message}). Check the file and storage permission." }
     }
 
     private fun fail(msg: String) {

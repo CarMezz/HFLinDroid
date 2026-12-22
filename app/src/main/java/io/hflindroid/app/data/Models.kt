@@ -244,6 +244,7 @@ data class AppSettings(
     val themeId: AppThemeId = AppThemeId.CYBER_NEON,
     val externalQemuBinaryDir: String = "",
     val externalFirmwareDir: String = "",
+    val customStorageDir: String = "",
     val mouseSensitivity: Float = 1.35f,
     val mouseAcceleration: Boolean = true,
     val naturalScroll: Boolean = false,
